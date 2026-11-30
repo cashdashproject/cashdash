@@ -38,6 +38,14 @@ create table SportMatches
     MultDraw float null default 1
 );
 
+create table AccountStatuses
+(
+    UserId int primary key references Acounts(Id),
+    EmailVerified bit not null default 0,
+    PhoneVerified bit not null default 0,
+    AgeVerified bit not null default 0
+);
+
 create table Games
 (
     Id int primary key identity(1,1),
@@ -58,10 +66,3 @@ create table GameSessions
     game_id int not null references Games(Id)
 );
 
-create table AccountStatuses
-(
-    UserId int primary key references Acounts(Id),
-    EmailVerified bit not null default 0,
-    PhoneVerified bit not null default 0,
-    AgeVerified bit not null default 0
-);
