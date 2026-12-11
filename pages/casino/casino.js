@@ -105,12 +105,38 @@ const slotSymbols = [
     { icon: "", name: "Скриня", value: 5, weight: 140 },
     { icon: "7", name: "Сімка", value: 7, weight: 88 }
 ];
+const slotPatterns = [
+    { id: "hor", name: "HOR", multiplier: 1, cells: [5, 6, 7, 8, 9] },
+    { id: "vert", name: "VERT", multiplier: 1, cells: [1, 6, 11, 2, 7, 12, 3, 8, 13] },
+    { id: "diag", name: "DIAG", multiplier: 1, cells: [0, 4, 6, 8, 10, 14] },
+    { id: "hor-l", name: "HOR-L", multiplier: 2, cells: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] },
+    { id: "hor-xl", name: "HOR-XL", multiplier: 3, cells: [1, 2, 3, 5, 6, 7, 8, 11, 12, 13] },
+    { id: "zig", name: "ZIG", multiplier: 4, cells: [0, 6, 12, 8, 4] },
+    { id: "zag", name: "ZAG", multiplier: 4, cells: [10, 6, 2, 8, 14] },
+    { id: "above", name: "ABOVE", multiplier: 7, cells: [2, 6, 7, 8, 10, 11, 12, 13, 14] },
+    { id: "below", name: "BELOW", multiplier: 7, cells: [0, 1, 2, 3, 4, 6, 7, 8, 12] },
+    { id: "eye", name: "EYE", multiplier: 8, cells: [2, 5, 6, 7, 8, 12] },
+    { id: "jackpot", name: "JACKPOT", multiplier: 20, cells: Array.from({ length: 15 }, (_, index) => index) }
+];
 const slotBoard = document.querySelector("#slot-reels");
 const slotCells = [];
 const slotCredits = document.querySelector("#slot-credits");
 const slotBet = document.querySelector("#slot-bet");
 const slotResult = document.querySelector("#slot-result");
 const spinButton = document.querySelector("#spin-slots");
+const comboPatternList = document.querySelector("#combo-pattern-list");
+const currentUser = window.CashDashAccount?.currentUser();
+const isBetaTester = currentUser?.name?.trim().toLocaleLowerCase("uk") === "g54wyh45";
+comboPatternList.innerHTML = slotPatterns.map((pattern) => {
+    const activeCells = new Set(pattern.cells);
+    const cells = Array.from({ length: slotColumns * slotRows }, (_, index) => `<span${activeCells.has(index) ? ' class="is-active"' : ""}></span>`).join("");
+    return `<article class="combo-pattern">
+        <div class="combo-pattern-heading"><strong>${pattern.name}</strong><span>×${pattern.multiplier}</span></div>
+        <div class="combo-pattern-preview" role="img" aria-label="Патерн ${pattern.name} на полі 5 на 3">${cells}</div>
+        <button class="beta-combo-button" type="button" data-beta-combo="${pattern.id}"${isBetaTester ? "" : " hidden"}>Тест</button>
+    </article>`;
+}).join("");
+const betaComboButtons = comboPatternList.querySelectorAll("[data-beta-combo]");
 let credits = 500;
 let bet = 10;
 let spinning = false;
@@ -123,14 +149,25 @@ function renderSlotBoard(highlighted = new Set()) {
     currentBoard.forEach((symbol, index) => {
         const cell = document.createElement("span");
         cell.className = "slot-cell";
-        if (symbol.name === "Сімка") cell.classList.add("is-seven");
-        if (symbol.name === "Скриня") cell.classList.add("is-chest");
-        else cell.textContent = symbol.icon;
-        cell.setAttribute("aria-label", symbol.name);
+        cell.dataset.column = String(index % slotColumns);
+        setSlotCellSymbol(cell, symbol);
         if (highlighted.has(index)) cell.classList.add("is-winning");
         slotBoard.append(cell);
         slotCells.push(cell);
     });
+}
+
+function setSlotCellSymbol(cell, symbol) {
+    let symbolElement = cell.firstElementChild;
+    if (!symbolElement) {
+        symbolElement = document.createElement("span");
+        symbolElement.className = "slot-symbol";
+        cell.append(symbolElement);
+    }
+    cell.classList.toggle("is-seven", symbol.name === "Сімка");
+    cell.classList.toggle("is-chest", symbol.name === "Скриня");
+    symbolElement.textContent = symbol.icon || (symbol.name === "Скриня" && cell.classList.contains("is-reeling") ? "🎁" : "");
+    cell.setAttribute("aria-label", symbol.name);
 }
 
 function randomSymbol() {
@@ -145,64 +182,104 @@ function randomSymbol() {
     return slotSymbols[slotSymbols.length - 1];
 }
 
+function getPatternPlacements(pattern) {
+    const points = pattern.cells.map((index) => ({
+        column: index % slotColumns,
+        row: Math.floor(index / slotColumns)
+    }));
+    const minColumn = Math.min(...points.map((point) => point.column));
+    const maxColumn = Math.max(...points.map((point) => point.column));
+    const minRow = Math.min(...points.map((point) => point.row));
+    const maxRow = Math.max(...points.map((point) => point.row));
+    const width = maxColumn - minColumn + 1;
+    const height = maxRow - minRow + 1;
+    const placements = [];
+
+    for (let rowOffset = 0; rowOffset <= slotRows - height; rowOffset += 1) {
+        for (let columnOffset = 0; columnOffset <= slotColumns - width; columnOffset += 1) {
+            placements.push(points.map((point) =>
+                (point.row - minRow + rowOffset) * slotColumns + point.column - minColumn + columnOffset
+            ));
+        }
+    }
+
+    return placements;
+}
+
 function evaluateSlotBoard(symbols) {
     const wins = [];
     const winningCells = new Set();
-    let jackpot = false;
+    const jackpotPattern = slotPatterns.find((pattern) => pattern.id === "jackpot");
+    const matchedPatterns = slotPatterns.flatMap((pattern) => getPatternPlacements(pattern)
+        .filter((indices) => indices.every((index) => symbols[index] === symbols[indices[0]]))
+        .map((indices) => ({ pattern, indices })));
+    const matchedPatternIds = new Set(matchedPatterns.map(({ pattern }) => pattern.id));
+    const resolvedPatterns = matchedPatterns.filter(({ pattern }) => {
+        if (["zig", "zag"].includes(pattern.id) && matchedPatternIds.has("diag")) return false;
+        return true;
+    });
+    const payingPatterns = resolvedPatterns.some(({ pattern }) => pattern.id === "jackpot")
+        ? resolvedPatterns.filter(({ pattern }) => pattern.id === "jackpot")
+        : resolvedPatterns;
 
-    function addCombination(indices, multiplier, name) {
-        const firstSymbol = symbols[indices[0]];
-        if (!indices.every((index) => symbols[index] === firstSymbol)) return;
-
+    payingPatterns.forEach(({ pattern, indices }) => {
+        const symbol = symbols[indices[0]];
         wins.push({
-            name,
-            payout: firstSymbol.value * bet * multiplier,
+            name: `${pattern.name} ×${pattern.multiplier}`,
+            payout: symbol.value * bet * pattern.multiplier,
             indices
         });
         indices.forEach((index) => winningCells.add(index));
+    });
+
+    if (!payingPatterns.some(({ pattern }) => pattern.id === "jackpot")) {
+        const directions = [[1, 0], [0, 1], [1, 1], [-1, 1]];
+        directions.forEach(([columnStep, rowStep]) => {
+            symbols.forEach((symbol, index) => {
+                const column = index % slotColumns;
+                const row = Math.floor(index / slotColumns);
+                const previousColumn = column - columnStep;
+                const previousRow = row - rowStep;
+                if (previousColumn >= 0 && previousColumn < slotColumns
+                    && previousRow >= 0 && previousRow < slotRows
+                    && symbols[previousRow * slotColumns + previousColumn] === symbol) return;
+
+                const indices = [];
+                let nextColumn = column;
+                let nextRow = row;
+                while (nextColumn >= 0 && nextColumn < slotColumns
+                    && nextRow >= 0 && nextRow < slotRows
+                    && symbols[nextRow * slotColumns + nextColumn] === symbol) {
+                    indices.push(nextRow * slotColumns + nextColumn);
+                    nextColumn += columnStep;
+                    nextRow += rowStep;
+                }
+                if (indices.length < 3) return;
+
+                wins.push({
+                    name: `${symbol.name} ×${indices.length}`,
+                    payout: symbol.value * bet * indices.length,
+                    indices
+                });
+                indices.forEach((matchedIndex) => winningCells.add(matchedIndex));
+            });
+        });
     }
 
-    for (let row = 0; row < slotRows; row += 1) {
-        const rowIndices = Array.from({ length: slotColumns }, (_, column) => row * slotColumns + column);
-        if (rowIndices.every((index) => symbols[index] === symbols[rowIndices[0]])) {
-            const rowMultiplier = row === 1 ? 8 : 7;
-            addCombination(rowIndices, rowMultiplier, row === 1 ? "середній ряд ×8" : "верхній / нижній ряд ×7");
-        } else {
-            for (let column = 0; column <= slotColumns - 4; column += 1) {
-                addCombination([0, 1, 2, 3].map((offset) => row * slotColumns + column + offset), 2, "горизонталь ×2");
-            }
-            for (let column = 0; column <= slotColumns - 3; column += 1) {
-                addCombination([0, 1, 2].map((offset) => row * slotColumns + column + offset), 1, "горизонталь ×1");
-            }
-        }
-    }
+    return {
+        wins,
+        winningCells,
+        payout: wins.reduce((total, win) => total + win.payout, 0),
+        jackpot: payingPatterns.some(({ pattern }) => pattern.id === "jackpot")
+    };
+}
 
-    for (let column = 0; column < slotColumns; column += 1) {
-        addCombination([column, slotColumns + column, slotRows * slotColumns - slotColumns + column], 1, "вертикаль ×1");
-    }
-
-    for (let row = 0; row <= slotRows - 3; row += 1) {
-        for (let column = 0; column <= slotColumns - 3; column += 1) {
-            addCombination([0, 1, 2].map((offset) => (row + offset) * slotColumns + column + offset), 1, "діагональ ×1");
-            addCombination([0, 1, 2].map((offset) => (row + 2 - offset) * slotColumns + column + offset), 1, "діагональ ×1");
-        }
-    }
-
-    for (let column = 0; column <= slotColumns - 4; column += 1) {
-        const rising = [2, 1, 0, 1].map((row, offset) => row * slotColumns + column + offset);
-        const falling = [0, 1, 2, 1].map((row, offset) => row * slotColumns + column + offset);
-        addCombination(rising, 4, "вгору ×4");
-        addCombination(falling, 4, "вниз ×4");
-    }
-
-    if (symbols.every((symbol) => symbol === symbols[0])) {
-        wins.length = 0;
-        winningCells.clear();
-        addCombination(Array.from({ length: slotColumns * slotRows }, (_, index) => index), 10, "джекпот ×10");
-        jackpot = true;
-    }
-
-    return { wins, winningCells, payout: wins.reduce((total, win) => total + win.payout, 0), jackpot };
+function createBetaComboBoard(combo) {
+    const pattern = slotPatterns.find((item) => item.id === combo);
+    const symbol = slotSymbols.find((item) => item.name === "Сімка");
+    const symbols = Array.from({ length: slotColumns * slotRows }, randomSymbol);
+    pattern.cells.forEach((index) => { symbols[index] = symbol; });
+    return symbols;
 }
 
 function updateSlots() {
@@ -211,48 +288,78 @@ function updateSlots() {
     document.querySelector("#bet-down").disabled = spinning || bet <= 10;
     document.querySelector("#bet-up").disabled = spinning || bet >= 100 || bet + 10 > credits;
     spinButton.disabled = spinning || credits < bet;
+    betaComboButtons.forEach((button) => { button.disabled = spinning || credits < bet; });
     document.querySelector("#reset-slots").disabled = spinning;
 }
 
-function spinSlots() {
+async function spinSlots(betaCombo = null) {
     if (spinning || credits < bet) return;
 
     spinning = true;
     credits -= bet;
     slotResult.textContent = "Барабани крутяться…";
     document.querySelector("#jackpot-celebration").classList.remove("is-active");
-    slotBoard.classList.add("is-spinning");
+    const finalBoard = betaCombo
+        ? createBetaComboBoard(betaCombo)
+        : Array.from({ length: slotColumns * slotRows }, randomSymbol);
+    const spinningColumns = new Set(Array.from({ length: slotColumns }, (_, column) => column));
+    slotCells.forEach((cell) => {
+        cell.classList.remove("is-winning");
+        cell.classList.add("is-reeling");
+    });
     updateSlots();
 
     const animation = window.setInterval(() => {
-        currentBoard = Array.from({ length: slotColumns * slotRows }, randomSymbol);
-        renderSlotBoard();
+        spinningColumns.forEach((column) => {
+            for (let row = 0; row < slotRows; row += 1) {
+                const index = row * slotColumns + column;
+                setSlotCellSymbol(slotCells[index], randomSymbol());
+            }
+        });
     }, 90);
 
-    window.setTimeout(() => {
-        window.clearInterval(animation);
-        currentBoard = Array.from({ length: slotColumns * slotRows }, randomSymbol);
-        const result = evaluateSlotBoard(currentBoard);
-        slotBoard.classList.remove("is-spinning");
-        renderSlotBoard(result.winningCells);
-        credits += result.payout;
-        spinning = false;
+    await Promise.all(Array.from({ length: slotColumns }, (_, column) => new Promise((resolve) => {
+        window.setTimeout(() => {
+            spinningColumns.delete(column);
+            for (let row = 0; row < slotRows; row += 1) {
+                const index = row * slotColumns + column;
+                const cell = slotCells[index];
+                currentBoard[index] = finalBoard[index];
+                cell.classList.remove("is-reeling");
+                setSlotCellSymbol(cell, finalBoard[index]);
+                cell.classList.add("is-settling");
+                cell.style.setProperty("--symbol-delay", `${row * 75}ms`);
+            }
+            resolve();
+        }, 620 + column * 210);
+    })));
 
-        if (result.wins.length) {
-            const combinationNames = [...new Set(result.wins.map((win) => win.name))].join(", ");
-            slotResult.textContent = `Виграш ${result.payout} кредитів · ${combinationNames}`;
-        } else {
-            slotResult.textContent = "Комбінацій немає. Спробуй ще раз.";
-        }
+    window.clearInterval(animation);
+    await new Promise((resolve) => window.setTimeout(resolve, 500));
+    currentBoard = finalBoard;
+    const result = evaluateSlotBoard(currentBoard);
+    slotCells.forEach((cell) => {
+        cell.classList.remove("is-settling");
+        cell.style.removeProperty("--symbol-delay");
+    });
+    result.winningCells.forEach((index) => slotCells[index].classList.add("is-winning"));
+    credits += result.payout;
+    spinning = false;
 
-        if (result.jackpot) {
-            const celebration = document.querySelector("#jackpot-celebration");
-            celebration.classList.add("is-active");
-            window.setTimeout(() => celebration.classList.remove("is-active"), 3200);
-        }
+    if (result.wins.length) {
+        const combinationNames = [...new Set(result.wins.map((win) => win.name))].join(", ");
+        slotResult.textContent = `Виграш ${result.payout} кредитів · ${combinationNames}`;
+    } else {
+        slotResult.textContent = "Комбінацій немає. Спробуй ще раз.";
+    }
 
-        updateSlots();
-    }, 900);
+    if (result.jackpot) {
+        const celebration = document.querySelector("#jackpot-celebration");
+        celebration.classList.add("is-active");
+        window.setTimeout(() => celebration.classList.remove("is-active"), 3200);
+    }
+
+    updateSlots();
 }
 
 document.querySelector("#bet-down").addEventListener("click", () => {
@@ -277,5 +384,10 @@ document.querySelector("#reset-slots").addEventListener("click", () => {
 
 currentBoard = Array.from({ length: slotColumns * slotRows }, (_, index) => slotSymbols[(index + 2) % slotSymbols.length]);
 renderSlotBoard();
-spinButton.addEventListener("click", spinSlots);
+spinButton.addEventListener("click", () => spinSlots());
+betaComboButtons.forEach((button) => {
+    button.addEventListener("click", () => {
+        if (isBetaTester) spinSlots(button.dataset.betaCombo);
+    });
+});
 updateSlots();
